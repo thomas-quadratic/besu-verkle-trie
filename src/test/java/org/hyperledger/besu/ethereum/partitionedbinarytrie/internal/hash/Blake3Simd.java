@@ -32,6 +32,11 @@ import jdk.incubator.vector.VectorSpecies;
  * Blake3SingleChunk#compress} on vectors. Per-lane keys are gathered from a word table. A last
  * partial batch runs with idle lanes.
  *
+ * <p>Message words are read from memory where each is used, through {@link #SCHEDULE}, rather than
+ * kept in 16 vectors permuted every round: with the 16 state vectors that is twice the 16 AVX2
+ * registers, and C2 then spends the rounds moving and spilling (about 1.6 times slower). Unrolling
+ * the rounds instead makes the method too large for C2 to compile at all.
+ *
  * <p>The Vector API is incubating and needs {@code --add-modules jdk.incubator.vector} to compile
  * and run, so this lives with the tests and benchmarks, not in the library. Not thread-safe.
  */
@@ -62,6 +67,26 @@ public final class Blake3Simd {
     for (int w = 0; w < 8; w++) {
       for (int lane = 0; lane < LANES; lane++) {
         IV_LANES[w * LANES + lane] = IV[w];
+      }
+    }
+  }
+
+  /** Message word offsets per round and position, the permutation applied r times, times LANES. */
+  private static final int[] SCHEDULE = new int[7 * 16];
+
+  static {
+    final int[][] order = {
+      {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+      {2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8},
+      {3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1},
+      {10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6},
+      {12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4},
+      {9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7},
+      {11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13}
+    };
+    for (int r = 0; r < 7; r++) {
+      for (int i = 0; i < 16; i++) {
+        SCHEDULE[16 * r + i] = order[r][i] * LANES;
       }
     }
   }
@@ -166,23 +191,6 @@ public final class Blake3Simd {
   /** {@link Blake3SingleChunk#compress} in every lane: word-major chaining values and messages. */
   private static void compress(
       final int[] cv, final int[] m, final int len, final int flags, final int[] out) {
-    IntVector m0 = IntVector.fromArray(SPECIES, m, 0 * LANES);
-    IntVector m1 = IntVector.fromArray(SPECIES, m, 1 * LANES);
-    IntVector m2 = IntVector.fromArray(SPECIES, m, 2 * LANES);
-    IntVector m3 = IntVector.fromArray(SPECIES, m, 3 * LANES);
-    IntVector m4 = IntVector.fromArray(SPECIES, m, 4 * LANES);
-    IntVector m5 = IntVector.fromArray(SPECIES, m, 5 * LANES);
-    IntVector m6 = IntVector.fromArray(SPECIES, m, 6 * LANES);
-    IntVector m7 = IntVector.fromArray(SPECIES, m, 7 * LANES);
-    IntVector m8 = IntVector.fromArray(SPECIES, m, 8 * LANES);
-    IntVector m9 = IntVector.fromArray(SPECIES, m, 9 * LANES);
-    IntVector m10 = IntVector.fromArray(SPECIES, m, 10 * LANES);
-    IntVector m11 = IntVector.fromArray(SPECIES, m, 11 * LANES);
-    IntVector m12 = IntVector.fromArray(SPECIES, m, 12 * LANES);
-    IntVector m13 = IntVector.fromArray(SPECIES, m, 13 * LANES);
-    IntVector m14 = IntVector.fromArray(SPECIES, m, 14 * LANES);
-    IntVector m15 = IntVector.fromArray(SPECIES, m, 15 * LANES);
-
     IntVector v0 = IntVector.fromArray(SPECIES, cv, 0 * LANES);
     IntVector v1 = IntVector.fromArray(SPECIES, cv, 1 * LANES);
     IntVector v2 = IntVector.fromArray(SPECIES, cv, 2 * LANES);
@@ -201,99 +209,80 @@ public final class Blake3Simd {
     IntVector v15 = IntVector.broadcast(SPECIES, flags);
 
     for (int round = 0; round < 7; round++) {
+      final int s = 16 * round;
       // Columns.
-      v0 = v0.add(v4).add(m0);
+      v0 = v0.add(v4).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 0]));
       v12 = v12.lanewise(VectorOperators.XOR, v0).lanewise(VectorOperators.ROR, 16);
       v8 = v8.add(v12);
       v4 = v4.lanewise(VectorOperators.XOR, v8).lanewise(VectorOperators.ROR, 12);
-      v0 = v0.add(v4).add(m1);
+      v0 = v0.add(v4).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 1]));
       v12 = v12.lanewise(VectorOperators.XOR, v0).lanewise(VectorOperators.ROR, 8);
       v8 = v8.add(v12);
       v4 = v4.lanewise(VectorOperators.XOR, v8).lanewise(VectorOperators.ROR, 7);
 
-      v1 = v1.add(v5).add(m2);
+      v1 = v1.add(v5).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 2]));
       v13 = v13.lanewise(VectorOperators.XOR, v1).lanewise(VectorOperators.ROR, 16);
       v9 = v9.add(v13);
       v5 = v5.lanewise(VectorOperators.XOR, v9).lanewise(VectorOperators.ROR, 12);
-      v1 = v1.add(v5).add(m3);
+      v1 = v1.add(v5).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 3]));
       v13 = v13.lanewise(VectorOperators.XOR, v1).lanewise(VectorOperators.ROR, 8);
       v9 = v9.add(v13);
       v5 = v5.lanewise(VectorOperators.XOR, v9).lanewise(VectorOperators.ROR, 7);
 
-      v2 = v2.add(v6).add(m4);
+      v2 = v2.add(v6).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 4]));
       v14 = v14.lanewise(VectorOperators.XOR, v2).lanewise(VectorOperators.ROR, 16);
       v10 = v10.add(v14);
       v6 = v6.lanewise(VectorOperators.XOR, v10).lanewise(VectorOperators.ROR, 12);
-      v2 = v2.add(v6).add(m5);
+      v2 = v2.add(v6).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 5]));
       v14 = v14.lanewise(VectorOperators.XOR, v2).lanewise(VectorOperators.ROR, 8);
       v10 = v10.add(v14);
       v6 = v6.lanewise(VectorOperators.XOR, v10).lanewise(VectorOperators.ROR, 7);
 
-      v3 = v3.add(v7).add(m6);
+      v3 = v3.add(v7).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 6]));
       v15 = v15.lanewise(VectorOperators.XOR, v3).lanewise(VectorOperators.ROR, 16);
       v11 = v11.add(v15);
       v7 = v7.lanewise(VectorOperators.XOR, v11).lanewise(VectorOperators.ROR, 12);
-      v3 = v3.add(v7).add(m7);
+      v3 = v3.add(v7).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 7]));
       v15 = v15.lanewise(VectorOperators.XOR, v3).lanewise(VectorOperators.ROR, 8);
       v11 = v11.add(v15);
       v7 = v7.lanewise(VectorOperators.XOR, v11).lanewise(VectorOperators.ROR, 7);
 
       // Diagonals.
-      v0 = v0.add(v5).add(m8);
+      v0 = v0.add(v5).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 8]));
       v15 = v15.lanewise(VectorOperators.XOR, v0).lanewise(VectorOperators.ROR, 16);
       v10 = v10.add(v15);
       v5 = v5.lanewise(VectorOperators.XOR, v10).lanewise(VectorOperators.ROR, 12);
-      v0 = v0.add(v5).add(m9);
+      v0 = v0.add(v5).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 9]));
       v15 = v15.lanewise(VectorOperators.XOR, v0).lanewise(VectorOperators.ROR, 8);
       v10 = v10.add(v15);
       v5 = v5.lanewise(VectorOperators.XOR, v10).lanewise(VectorOperators.ROR, 7);
 
-      v1 = v1.add(v6).add(m10);
+      v1 = v1.add(v6).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 10]));
       v12 = v12.lanewise(VectorOperators.XOR, v1).lanewise(VectorOperators.ROR, 16);
       v11 = v11.add(v12);
       v6 = v6.lanewise(VectorOperators.XOR, v11).lanewise(VectorOperators.ROR, 12);
-      v1 = v1.add(v6).add(m11);
+      v1 = v1.add(v6).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 11]));
       v12 = v12.lanewise(VectorOperators.XOR, v1).lanewise(VectorOperators.ROR, 8);
       v11 = v11.add(v12);
       v6 = v6.lanewise(VectorOperators.XOR, v11).lanewise(VectorOperators.ROR, 7);
 
-      v2 = v2.add(v7).add(m12);
+      v2 = v2.add(v7).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 12]));
       v13 = v13.lanewise(VectorOperators.XOR, v2).lanewise(VectorOperators.ROR, 16);
       v8 = v8.add(v13);
       v7 = v7.lanewise(VectorOperators.XOR, v8).lanewise(VectorOperators.ROR, 12);
-      v2 = v2.add(v7).add(m13);
+      v2 = v2.add(v7).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 13]));
       v13 = v13.lanewise(VectorOperators.XOR, v2).lanewise(VectorOperators.ROR, 8);
       v8 = v8.add(v13);
       v7 = v7.lanewise(VectorOperators.XOR, v8).lanewise(VectorOperators.ROR, 7);
 
-      v3 = v3.add(v4).add(m14);
+      v3 = v3.add(v4).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 14]));
       v14 = v14.lanewise(VectorOperators.XOR, v3).lanewise(VectorOperators.ROR, 16);
       v9 = v9.add(v14);
       v4 = v4.lanewise(VectorOperators.XOR, v9).lanewise(VectorOperators.ROR, 12);
-      v3 = v3.add(v4).add(m15);
+      v3 = v3.add(v4).add(IntVector.fromArray(SPECIES, m, SCHEDULE[s + 15]));
       v14 = v14.lanewise(VectorOperators.XOR, v3).lanewise(VectorOperators.ROR, 8);
       v9 = v9.add(v14);
       v4 = v4.lanewise(VectorOperators.XOR, v9).lanewise(VectorOperators.ROR, 7);
-
-      // Message permutation {2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8}: two cycles.
-      final IntVector t0 = m0;
-      m0 = m2;
-      m2 = m3;
-      m3 = m10;
-      m10 = m12;
-      m12 = m9;
-      m9 = m11;
-      m11 = m5;
-      m5 = t0;
-      final IntVector t1 = m1;
-      m1 = m6;
-      m6 = m4;
-      m4 = m7;
-      m7 = m13;
-      m13 = m14;
-      m14 = m15;
-      m15 = m8;
-      m8 = t1;
     }
 
     v0.lanewise(VectorOperators.XOR, v8).intoArray(out, 0 * LANES);

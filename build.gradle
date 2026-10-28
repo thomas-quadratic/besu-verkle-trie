@@ -138,6 +138,11 @@ tasks.named('compileTestJava') {
   options.compilerArgs += vectorModule + ['-Xlint:-incubating']
 }
 
+// JMH's generator reflects on the test classes too, Blake3Simd among them.
+tasks.named('jmhRunBytecodeGenerator') {
+  jvmArgs.addAll(vectorModule)
+}
+
 tasks.named('compileJmhJava') {
   options.compilerArgs -= '-Werror'
   options.compilerArgs += vectorModule + ['-Xlint:-incubating']
