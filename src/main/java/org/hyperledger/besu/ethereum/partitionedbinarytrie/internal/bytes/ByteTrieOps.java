@@ -63,9 +63,25 @@ public final class ByteTrieOps {
    */
   public static void writeBits(
       final byte[] src, final int length, final byte[] dst, final int offset) {
-    for (int i = 0; i < length; i++) {
-      writeBit(dst, offset + i, bitAt(src, i));
+    if (length == 0) {
+      return;
     }
+    // Clear the range a byte at a time, then OR the source in.
+    final int end = offset + length;
+    final int first = offset >>> 3;
+    final int last = (end - 1) >>> 3;
+    final int headMask = 0xFF >>> (offset & 7);
+    final int tailMask = 0xFF << (7 - ((end - 1) & 7));
+    if (first == last) {
+      dst[first] &= (byte) ~(headMask & tailMask);
+    } else {
+      dst[first] &= (byte) ~headMask;
+      for (int i = first + 1; i < last; i++) {
+        dst[i] = 0;
+      }
+      dst[last] &= (byte) ~tailMask;
+    }
+    orBits(src, length, dst, offset);
   }
 
   /** Sets bit {@code index} of {@code bits}, MSB first, to {@code bit} ({@code 0} or {@code 1}). */

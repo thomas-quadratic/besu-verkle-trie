@@ -74,6 +74,24 @@ class ByteTrieOpsTest {
   }
 
   @Test
+  void writeBitsOverwritesExactlyTheRange() {
+    final Random random = new Random(7);
+    final byte[] source = randomBytes(random, 40);
+    for (int length = 0; length <= 300; length += 1 + length / 20) {
+      for (int offset = 0; offset < 20; offset++) {
+        // Junk on both sides of the range, and in the range, which must be overwritten.
+        final byte[] target = randomBytes(random, (offset + length + 7) / 8 + 2);
+        final byte[] expected = target.clone();
+        for (int i = 0; i < length; i++) {
+          ByteTrieOps.writeBit(expected, offset + i, ByteTrieOps.bitAt(source, i));
+        }
+        ByteTrieOps.writeBits(source, length, target, offset);
+        assertThat(target).as("%d bits at %d", length, offset).isEqualTo(expected);
+      }
+    }
+  }
+
+  @Test
   void concatBitsJoinsThroughTheSplitBit() {
     final byte[] a = {(byte) 0b1010_0000};
     final byte[] b = {(byte) 0b1100_0000};
