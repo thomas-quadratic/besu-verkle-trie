@@ -232,11 +232,12 @@ public class PutVisitor implements PathNodeVisitor {
     final byte[] prefix = branchNode.prefix();
     final TrieNode survivor =
         new BranchNode(
-            ByteTrieOps.sliceBits(prefix, matched + 1, branchNode.prefixLength()),
-            branchNode.prefixLength() - matched - 1,
-            branchNode.leftChild(),
-            branchNode.rightChild(),
-            false);
+                ByteTrieOps.sliceBits(prefix, matched + 1, branchNode.prefixLength()),
+                branchNode.prefixLength() - matched - 1,
+                branchNode.leftChild(),
+                branchNode.rightChild(),
+                false)
+            .carryHashOf(branchNode);
     final TrieNode leaf = newNode(key, value, depth + matched + 1);
     final int newLeafBit = key.bitAt(depth + matched);
     validateSplitDirection(newLeafBit);

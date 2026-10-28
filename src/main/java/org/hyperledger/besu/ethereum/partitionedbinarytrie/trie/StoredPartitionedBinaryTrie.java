@@ -43,16 +43,30 @@ public class StoredPartitionedBinaryTrie extends PartitionedBinaryTrie {
   }
 
   public StoredPartitionedBinaryTrie(final StoredTrieNodeFactory nodeFactory) {
-    super(nodeFactory.retrieveRoot());
+    this(nodeFactory, BranchHashScheme.SPEC);
+  }
+
+  public StoredPartitionedBinaryTrie(
+      final StoredTrieNodeFactory nodeFactory, final BranchHashScheme scheme) {
+    super(nodeFactory.retrieveRoot(), scheme);
     this.nodeFactory = nodeFactory;
   }
 
   public StoredPartitionedBinaryTrie(
       final StoredTrieNodeFactory nodeFactory, final Bytes32 rootHash) {
+    this(nodeFactory, rootHash, BranchHashScheme.SPEC);
+  }
+
+  /** A trie loaded from {@code rootHash}, which must have been committed under {@code scheme}. */
+  public StoredPartitionedBinaryTrie(
+      final StoredTrieNodeFactory nodeFactory,
+      final Bytes32 rootHash,
+      final BranchHashScheme scheme) {
     super(
         rootHash.equals(Bytes32.ZERO)
             ? TrieNode.empty()
-            : nodeFactory.wrapStored(Bytes.EMPTY, rootHash));
+            : nodeFactory.wrapStored(Bytes.EMPTY, rootHash),
+        scheme);
     this.nodeFactory = nodeFactory;
   }
 

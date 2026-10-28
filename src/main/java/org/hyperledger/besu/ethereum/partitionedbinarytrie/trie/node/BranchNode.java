@@ -61,6 +61,15 @@ public final class BranchNode extends TrieNode {
   private byte[] hash;
 
   /**
+   * Hash of the node this branch replaced with the same children but a longer or shorter prefix, as
+   * when a branch absorbs its parent's prefix after a sibling delete. Equal to this branch's hash
+   * under a context-free {@link
+   * org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.BranchHashScheme}, which then reuses
+   * it; ignored under the spec scheme. Cleared with {@link #hash}.
+   */
+  private byte[] carriedHash;
+
+  /**
    * @param prefix prefix bits packed MSB-first, zero-padded to whole bytes
    * @param prefixLen number of prefix bits
    * @param left child reached when the split bit is {@code 0}
@@ -92,7 +101,7 @@ public final class BranchNode extends TrieNode {
     } else {
       left = updatedChild;
     }
-    hash = null;
+    clearHash();
 
     if (updatedChild == TrieNode.empty() && allowFlatten) {
       final TrieNode survivor = goRight ? left : right;
@@ -118,7 +127,9 @@ public final class BranchNode extends TrieNode {
       final int mergedLen = prefixLen + 1 + branch.prefixLen;
       final byte[] merged =
           ByteTrieOps.concatBits(prefix, prefixLen, splitBit, branch.prefix, branch.prefixLen);
-      return new BranchNode(merged, mergedLen, branch.leftChild(), branch.rightChild(), false);
+      // Same children, same split bit: a context-free hash is unchanged.
+      return new BranchNode(merged, mergedLen, branch.leftChild(), branch.rightChild(), false)
+          .carryHashOf(survivor);
     }
     // Leaf (or empty) survivor: it is hoisted to a shallower location without changing its own
     // content. Storage is location-keyed, so it must still be marked dirty here or the commit
@@ -131,17 +142,57 @@ public final class BranchNode extends TrieNode {
   @Override
   public void markDirty() {
     super.markDirty();
-    hash = null;
+    clearHash();
   }
 
   @Override
-  public byte[] merkleHashBytes() {
-    if (hash == null) {
-      hash =
-          ByteTrieOps.branchHash(
-              prefix, prefixLen, left.merkleHashBytes(), right.merkleHashBytes());
+  public byte[] merkleHashBytes(final NodeHasher hasher, final byte[] path, final int depth) {
+    if (hash != null) {
+      return hash;
     }
+    if (carriedHash != null && hasher.scheme().isContextFree()) {
+      hasher.reusedBranchHash();
+      hash = carriedHash;
+      carriedHash = null;
+      return hash;
+    }
+    final int split = depth + prefixLen;
+    if (path != null) {
+      // Bits [0, depth) are the path down to this node; children overwrite only past the split.
+      ByteTrieOps.writeBits(prefix, prefixLen, path, depth);
+      ByteTrieOps.writeBit(path, split, 0);
+    }
+    final byte[] leftHash = left.merkleHashBytes(hasher, path, split + 1);
+    if (path != null) {
+      ByteTrieOps.writeBit(path, split, 1);
+    }
+    final byte[] rightHash = right.merkleHashBytes(hasher, path, split + 1);
+    hash = hasher.branchHash(prefix, prefixLen, path, split, leftHash, rightHash);
+    carriedHash = null;
     return hash;
+  }
+
+  /**
+   * Makes this branch, a new node holding the children of {@code replaced} under another prefix,
+   * reuse its hash under a context-free scheme instead of computing it again.
+   *
+   * @param replaced the branch, loaded or stored, whose children this one took over
+   * @return this branch
+   */
+  public BranchNode carryHashOf(final TrieNode replaced) {
+    carriedHash =
+        replaced instanceof BranchNode branch ? branch.knownHash() : replaced.merkleHashBytes();
+    return this;
+  }
+
+  /** The cached or carried hash, {@code null} if neither is known. */
+  private byte[] knownHash() {
+    return hash != null ? hash : carriedHash;
+  }
+
+  private void clearHash() {
+    hash = null;
+    carriedHash = null;
   }
 
   @Override
@@ -184,11 +235,11 @@ public final class BranchNode extends TrieNode {
 
   public void setLeftChild(final TrieNode left) {
     this.left = left;
-    hash = null;
+    clearHash();
   }
 
   public void setRightChild(final TrieNode right) {
     this.right = right;
-    hash = null;
+    clearHash();
   }
 }

@@ -15,7 +15,6 @@
 package org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.node;
 
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.codec.TrieNodeCodec;
-import org.hyperledger.besu.ethereum.partitionedbinarytrie.internal.bytes.ByteTrieOps;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.keys.TrieKey;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.visitor.LocationNodeVisitor;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.visitor.PathNodeVisitor;
@@ -48,9 +47,9 @@ public final class LeafNode extends TrieNode {
   }
 
   @Override
-  public byte[] merkleHashBytes() {
+  public byte[] merkleHashBytes(final NodeHasher hasher, final byte[] path, final int depth) {
     if (hash == null) {
-      hash = ByteTrieOps.leafHash(key, keyLen, value);
+      hash = hasher.leafHash(key, keyLen, value);
     }
     return hash;
   }

@@ -21,6 +21,7 @@ import org.hyperledger.besu.ethereum.partitionedbinarytrie.keys.TrieConstants;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.keys.TrieKey;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.factory.PartitionedBinaryTrieFactory;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.factory.StoredTrieNodeFactory;
+import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.node.NodeHasher;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.node.TrieNode;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.node.TrieNodeTraversal;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.visitor.CommitVisitor;
@@ -119,9 +120,21 @@ public class PartitionedBinaryTrie {
 
   protected TrieNode root;
 
+  /** Hashes the nodes of this trie under its branch hash scheme. */
+  protected final NodeHasher hasher;
+
   /** Creates an empty trie. */
   public PartitionedBinaryTrie() {
     this(TrieNode.empty());
+  }
+
+  /**
+   * Creates an empty trie hashing branches under {@code scheme}.
+   *
+   * @param scheme branch hash scheme; {@link BranchHashScheme#SPEC} is EIP-8297
+   */
+  public PartitionedBinaryTrie(final BranchHashScheme scheme) {
+    this(TrieNode.empty(), scheme);
   }
 
   /**
@@ -130,7 +143,38 @@ public class PartitionedBinaryTrie {
    * @param root subtree root (typically {@link TrieNode#empty()} or a stored-node proxy)
    */
   public PartitionedBinaryTrie(final TrieNode root) {
+    this(root, BranchHashScheme.SPEC);
+  }
+
+  /**
+   * Creates a trie with the given root node, hashing branches under {@code scheme}.
+   *
+   * @param root subtree root (typically {@link TrieNode#empty()} or a stored-node proxy)
+   * @param scheme branch hash scheme; {@link BranchHashScheme#SPEC} is EIP-8297
+   */
+  public PartitionedBinaryTrie(final TrieNode root, final BranchHashScheme scheme) {
     this.root = root;
+    this.hasher = new NodeHasher(checkNotNull(scheme));
+  }
+
+  /** The branch hash scheme of this trie. */
+  public BranchHashScheme branchHashScheme() {
+    return hasher.scheme();
+  }
+
+  /**
+   * Hashing work done by this trie since creation or {@link #resetHashCounts()}: leaf and branch
+   * hashes computed, branch hashes reused from a replaced node, BLAKE3 compressions.
+   *
+   * @return the counts
+   */
+  public NodeHasher.HashCounts hashCounts() {
+    return hasher.counts();
+  }
+
+  /** Zeroes {@link #hashCounts()}. */
+  public void resetHashCounts() {
+    hasher.resetCounts();
   }
 
   /**
@@ -209,6 +253,8 @@ public class PartitionedBinaryTrie {
   public Proof<byte[]> getValueWithProof(final byte[] key, final int keyLen) {
     checkNotNull(key);
     validateKey(key, keyLen);
+    // Proof nodes carry child hashes: compute them under this trie's scheme.
+    getRootHash();
     final ProofVisitor proofVisitor = new ProofVisitor(root);
     final TrieKey trieKey = TrieKey.of(key, keyLen);
     final Optional<byte[]> value = root.accept(proofVisitor, trieKey, 0).leafValue();
@@ -358,7 +404,7 @@ public class PartitionedBinaryTrie {
   }
 
   public Bytes32 getRootHash() {
-    return Bytes32.wrap(root.merkleHashBytes());
+    return Bytes32.wrap(root.merkleHashBytes(hasher, hasher.newPath(), 0));
   }
 
   /**
@@ -372,8 +418,9 @@ public class PartitionedBinaryTrie {
 
   public void commit(final NodeUpdater nodeUpdater, final StoredTrieNodeFactory factory) {
     flushCodeRefCounts(nodeUpdater);
-    root.accept(Bytes.EMPTY, new CommitVisitor(nodeUpdater));
+    // Hash first, under this trie's scheme: the commit stores the cached hashes.
     final Bytes32 rootHash = getRootHash();
+    root.accept(Bytes.EMPTY, new CommitVisitor(nodeUpdater));
     if (rootHash.equals(TrieConstants.EMPTY_TRIE_ROOT)) {
       // Commit never deletes nodes: mark the root location empty for a reload from it.
       nodeUpdater.store(Bytes.EMPTY, rootHash, root.encode());
@@ -385,6 +432,8 @@ public class PartitionedBinaryTrie {
 
   /** Visits every internal trie node in the trie (pre-order). */
   public void visitTrieNodes(final Consumer<TrieNode> nodeConsumer) {
+    // Views expose hashes: compute them under this trie's scheme.
+    getRootHash();
     TrieNodeTraversal.visitAll(root, nodeConsumer);
   }
 
@@ -406,6 +455,7 @@ public class PartitionedBinaryTrie {
    */
   public CompletableFuture<Void> visitTrieNodes(
       final Consumer<TrieNode> nodeConsumer, final ExecutorService executorService) {
+    getRootHash();
     return TrieNodeTraversal.visitAllParallel(root, nodeConsumer, executorService);
   }
 

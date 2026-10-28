@@ -79,7 +79,7 @@ public final class StoredTrieNode extends TrieNode {
   }
 
   @Override
-  public byte[] merkleHashBytes() {
+  public byte[] merkleHashBytes(final NodeHasher hasher, final byte[] path, final int depth) {
     return hash.toArrayUnsafe();
   }
 

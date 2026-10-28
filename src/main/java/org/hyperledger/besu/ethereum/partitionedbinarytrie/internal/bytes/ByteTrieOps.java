@@ -58,6 +58,22 @@ public final class ByteTrieOps {
     }
   }
 
+  /**
+   * Overwrites bits {@code [offset, offset + length)} of {@code dst} with {@code src[0, length)}.
+   */
+  public static void writeBits(
+      final byte[] src, final int length, final byte[] dst, final int offset) {
+    for (int i = 0; i < length; i++) {
+      writeBit(dst, offset + i, bitAt(src, i));
+    }
+  }
+
+  /** Sets bit {@code index} of {@code bits}, MSB first, to {@code bit} ({@code 0} or {@code 1}). */
+  public static void writeBit(final byte[] bits, final int index, final int bit) {
+    final int mask = 0x80 >>> (index & 7);
+    bits[index >>> 3] = (byte) (bit == 0 ? bits[index >>> 3] & ~mask : bits[index >>> 3] | mask);
+  }
+
   /** Bits {@code [from, to)} of {@code bits}, packed MSB-first from bit 0 and zero-padded. */
   public static byte[] sliceBits(final byte[] bits, final int from, final int to) {
     final int length = to - from;

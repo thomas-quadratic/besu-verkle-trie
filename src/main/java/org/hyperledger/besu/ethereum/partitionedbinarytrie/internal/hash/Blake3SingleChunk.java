@@ -22,13 +22,18 @@ import java.util.Arrays;
 import org.bouncycastle.crypto.Digest;
 
 /**
- * BLAKE3 (hash mode, 32-byte output) for messages of at most one chunk ({@link #MAX_INPUT} bytes).
+ * BLAKE3 (32-byte output) for messages of at most one chunk ({@link #MAX_INPUT} bytes), in hash,
+ * keyed-hash or key-derivation mode.
  *
  * <p>Every PBT hash input fits in one chunk, which is also the root: the message is split into
  * 64-byte blocks compressed in sequence, the first flagged {@code CHUNK_START}, the last {@code
  * CHUNK_END | ROOT}, with chunk counter 0. That skips the chunk tree and the allocations of a
- * general implementation. The compression works on local variables, which the JIT keeps in
- * registers. Longer inputs are rejected; {@link Blake3Hasher} sends them to Commons Codec.
+ * general implementation. The mode only changes the starting chaining value (the IV, or a key) and
+ * a flag set on every block.
+ *
+ * <p>The compression, {@link #compress}, works on local variables, which the JIT keeps in
+ * registers, and is static so that {@link #keyedHash64} can hash one block without any state.
+ * Longer inputs are rejected; {@link Blake3Hasher} sends them to Commons Codec.
  *
  * <p>Not thread-safe; {@link Blake3Hasher} keeps one instance per thread.
  */
@@ -36,26 +41,62 @@ final class Blake3SingleChunk implements Digest {
 
   static final int MAX_INPUT = 1024;
 
-  private static final int BLOCK_LEN = 64;
-  private static final int CHUNK_START = 1;
-  private static final int CHUNK_END = 2;
-  private static final int ROOT = 8;
+  static final int BLOCK_LEN = 64;
+  static final int CHUNK_START = 1;
+  static final int CHUNK_END = 2;
+  static final int ROOT = 8;
+  static final int KEYED_HASH = 16;
+  static final int DERIVE_KEY_CONTEXT = 32;
+  static final int DERIVE_KEY_MATERIAL = 64;
 
-  private static final int[] IV = {
-    0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19
-  };
+  private static final int IV0 = 0x6A09E667;
+  private static final int IV1 = 0xBB67AE85;
+  private static final int IV2 = 0x3C6EF372;
+  private static final int IV3 = 0xA54FF53A;
+
+  /** The IV as a little-endian chaining value, the starting state of hash mode. */
+  static final byte[] IV_BYTES = new byte[32];
 
   /** Reads and writes 4 bytes at once, little-endian. */
   private static final VarHandle LE_INT =
       MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN);
 
-  private final int[] cv = new int[8];
+  static {
+    final int[] iv = {IV0, IV1, IV2, IV3, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19};
+    for (int i = 0; i < 8; i++) {
+      LE_INT.set(IV_BYTES, 4 * i, iv[i]);
+    }
+  }
+
+  /** Starting chaining value of the current mode: the IV, or a key. */
+  private final byte[] start = new byte[32];
+
+  /** Mode flag set on every block: 0, {@link #KEYED_HASH} or a key-derivation flag. */
+  private int modeFlags;
+
+  private final byte[] cv = new byte[32];
   private final byte[] block = new byte[BLOCK_LEN];
   private int blockLen;
   private int total;
   private boolean firstBlock;
 
   Blake3SingleChunk() {
+    init(IV_BYTES, 0, 0);
+  }
+
+  /**
+   * Switches mode, then resets: later hashes start from {@code key[keyOff, keyOff + 32)} with
+   * {@code flags} set on every block, until the next call.
+   *
+   * @param key starting chaining value: {@link #IV_BYTES} for hash and context modes, the key for
+   *     keyed and material modes
+   * @param keyOff offset of the 32 key bytes
+   * @param flags 0, {@link #KEYED_HASH}, {@link #DERIVE_KEY_CONTEXT} or {@link
+   *     #DERIVE_KEY_MATERIAL}
+   */
+  void init(final byte[] key, final int keyOff, final int flags) {
+    System.arraycopy(key, keyOff, start, 0, 32);
+    modeFlags = flags;
     reset();
   }
 
@@ -69,9 +110,10 @@ final class Blake3SingleChunk implements Digest {
     return 32;
   }
 
+  /** Restarts the current mode. */
   @Override
   public void reset() {
-    System.arraycopy(IV, 0, cv, 0, 8);
+    System.arraycopy(start, 0, cv, 0, 32);
     blockLen = 0;
     total = 0;
     firstBlock = true;
@@ -107,12 +149,49 @@ final class Blake3SingleChunk implements Digest {
   @Override
   public int doFinal(final byte[] out, final int outOff) {
     Arrays.fill(block, blockLen, BLOCK_LEN, (byte) 0);
-    compress(blockLen, (firstBlock ? CHUNK_START : 0) | CHUNK_END | ROOT);
-    for (int i = 0; i < 8; i++) {
-      LE_INT.set(out, outOff + 4 * i, cv[i]);
-    }
+    compress(
+        cv,
+        0,
+        block,
+        0,
+        block,
+        32,
+        blockLen,
+        modeFlags | (firstBlock ? CHUNK_START : 0) | CHUNK_END | ROOT,
+        out,
+        outOff);
     reset();
     return 32;
+  }
+
+  /**
+   * Keyed BLAKE3 of the 64-byte message {@code lo[loOff, loOff + 32) || hi[hiOff, hiOff + 32)}: a
+   * single compression, written to {@code out[outOff, outOff + 32)}.
+   *
+   * <p>A 64-byte message is one block that both starts and ends the only chunk, so the general
+   * algorithm reduces to compressing it under the key with {@code CHUNK_START | CHUNK_END | ROOT |
+   * KEYED_HASH}, counter 0 and block length 64. The halves are read in place.
+   */
+  static void keyedHash64(
+      final byte[] key,
+      final int keyOff,
+      final byte[] lo,
+      final int loOff,
+      final byte[] hi,
+      final int hiOff,
+      final byte[] out,
+      final int outOff) {
+    compress(
+        key,
+        keyOff,
+        lo,
+        loOff,
+        hi,
+        hiOff,
+        BLOCK_LEN,
+        CHUNK_START | CHUNK_END | ROOT | KEYED_HASH,
+        out,
+        outOff);
   }
 
   private void reserve(final int len) {
@@ -123,43 +202,62 @@ final class Blake3SingleChunk implements Digest {
   }
 
   private void compressFullBlock() {
-    compress(BLOCK_LEN, firstBlock ? CHUNK_START : 0);
+    compress(
+        cv, 0, block, 0, block, 32, BLOCK_LEN, modeFlags | (firstBlock ? CHUNK_START : 0), cv, 0);
     firstBlock = false;
     blockLen = 0;
   }
 
-  /** Compresses {@link #block} under {@link #cv}, then puts the first 8 output words in it. */
-  private void compress(final int len, final int flags) {
-    final byte[] b = block;
-    int m0 = (int) LE_INT.get(b, 0);
-    int m1 = (int) LE_INT.get(b, 4);
-    int m2 = (int) LE_INT.get(b, 8);
-    int m3 = (int) LE_INT.get(b, 12);
-    int m4 = (int) LE_INT.get(b, 16);
-    int m5 = (int) LE_INT.get(b, 20);
-    int m6 = (int) LE_INT.get(b, 24);
-    int m7 = (int) LE_INT.get(b, 28);
-    int m8 = (int) LE_INT.get(b, 32);
-    int m9 = (int) LE_INT.get(b, 36);
-    int m10 = (int) LE_INT.get(b, 40);
-    int m11 = (int) LE_INT.get(b, 44);
-    int m12 = (int) LE_INT.get(b, 48);
-    int m13 = (int) LE_INT.get(b, 52);
-    int m14 = (int) LE_INT.get(b, 56);
-    int m15 = (int) LE_INT.get(b, 60);
+  /**
+   * Compresses one block, chunk counter 0, and writes the first 8 output words, the new chaining
+   * value, to {@code out[outOff, outOff + 32)}, which may overlap the input chaining value.
+   *
+   * @param cv input chaining value, 32 bytes at {@code cvOff}
+   * @param lo first half of the block, message words 0 to 7, 32 bytes at {@code loOff}
+   * @param hi second half of the block, message words 8 to 15, 32 bytes at {@code hiOff}
+   * @param len number of message bytes in the block
+   * @param flags block flags
+   */
+  static void compress(
+      final byte[] cv,
+      final int cvOff,
+      final byte[] lo,
+      final int loOff,
+      final byte[] hi,
+      final int hiOff,
+      final int len,
+      final int flags,
+      final byte[] out,
+      final int outOff) {
+    int m0 = (int) LE_INT.get(lo, loOff);
+    int m1 = (int) LE_INT.get(lo, loOff + 4);
+    int m2 = (int) LE_INT.get(lo, loOff + 8);
+    int m3 = (int) LE_INT.get(lo, loOff + 12);
+    int m4 = (int) LE_INT.get(lo, loOff + 16);
+    int m5 = (int) LE_INT.get(lo, loOff + 20);
+    int m6 = (int) LE_INT.get(lo, loOff + 24);
+    int m7 = (int) LE_INT.get(lo, loOff + 28);
+    int m8 = (int) LE_INT.get(hi, hiOff);
+    int m9 = (int) LE_INT.get(hi, hiOff + 4);
+    int m10 = (int) LE_INT.get(hi, hiOff + 8);
+    int m11 = (int) LE_INT.get(hi, hiOff + 12);
+    int m12 = (int) LE_INT.get(hi, hiOff + 16);
+    int m13 = (int) LE_INT.get(hi, hiOff + 20);
+    int m14 = (int) LE_INT.get(hi, hiOff + 24);
+    int m15 = (int) LE_INT.get(hi, hiOff + 28);
 
-    int v0 = cv[0];
-    int v1 = cv[1];
-    int v2 = cv[2];
-    int v3 = cv[3];
-    int v4 = cv[4];
-    int v5 = cv[5];
-    int v6 = cv[6];
-    int v7 = cv[7];
-    int v8 = IV[0];
-    int v9 = IV[1];
-    int v10 = IV[2];
-    int v11 = IV[3];
+    int v0 = (int) LE_INT.get(cv, cvOff);
+    int v1 = (int) LE_INT.get(cv, cvOff + 4);
+    int v2 = (int) LE_INT.get(cv, cvOff + 8);
+    int v3 = (int) LE_INT.get(cv, cvOff + 12);
+    int v4 = (int) LE_INT.get(cv, cvOff + 16);
+    int v5 = (int) LE_INT.get(cv, cvOff + 20);
+    int v6 = (int) LE_INT.get(cv, cvOff + 24);
+    int v7 = (int) LE_INT.get(cv, cvOff + 28);
+    int v8 = IV0;
+    int v9 = IV1;
+    int v10 = IV2;
+    int v11 = IV3;
     int v12 = 0; // chunk counter, low word
     int v13 = 0; // chunk counter, high word
     int v14 = len;
@@ -261,13 +359,13 @@ final class Blake3SingleChunk implements Digest {
       m8 = t1;
     }
 
-    cv[0] = v0 ^ v8;
-    cv[1] = v1 ^ v9;
-    cv[2] = v2 ^ v10;
-    cv[3] = v3 ^ v11;
-    cv[4] = v4 ^ v12;
-    cv[5] = v5 ^ v13;
-    cv[6] = v6 ^ v14;
-    cv[7] = v7 ^ v15;
+    LE_INT.set(out, outOff, v0 ^ v8);
+    LE_INT.set(out, outOff + 4, v1 ^ v9);
+    LE_INT.set(out, outOff + 8, v2 ^ v10);
+    LE_INT.set(out, outOff + 12, v3 ^ v11);
+    LE_INT.set(out, outOff + 16, v4 ^ v12);
+    LE_INT.set(out, outOff + 20, v5 ^ v13);
+    LE_INT.set(out, outOff + 24, v6 ^ v14);
+    LE_INT.set(out, outOff + 28, v7 ^ v15);
   }
 }

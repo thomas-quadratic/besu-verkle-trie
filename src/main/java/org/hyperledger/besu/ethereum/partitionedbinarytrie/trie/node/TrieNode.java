@@ -69,7 +69,28 @@ public abstract class TrieNode {
     return Optional.empty();
   }
 
-  public abstract byte[] merkleHashBytes();
+  /**
+   * Merkle hash under {@link
+   * org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.BranchHashScheme#SPEC}, or the cached
+   * hash. A trie under another scheme hashes through {@link #merkleHashBytes(NodeHasher, byte[],
+   * int)} first, after which this returns its cached hashes.
+   */
+  public final byte[] merkleHashBytes() {
+    return merkleHashBytes(NodeHasher.DEFAULT, null, 0);
+  }
+
+  /**
+   * Merkle hash under {@code hasher}'s scheme, computed for the dirty part of the subtree and
+   * cached.
+   *
+   * @param hasher hashes and counts
+   * @param path absolute path bits of this node, valid up to {@code depth}, overwritten past it;
+   *     {@code null} when the scheme ignores paths ({@link NodeHasher#newPath()})
+   * @param depth absolute bit index where this node starts, as for {@link #accept(PathNodeVisitor,
+   *     TrieKey, int)}
+   * @return the 32-byte hash
+   */
+  public abstract byte[] merkleHashBytes(NodeHasher hasher, byte[] path, int depth);
 
   public void commit(final Bytes location, final NodeUpdater updater) {
     accept(location, new CommitVisitor(updater));

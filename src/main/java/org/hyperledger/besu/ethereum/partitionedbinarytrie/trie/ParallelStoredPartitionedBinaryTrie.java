@@ -54,6 +54,11 @@ public class ParallelStoredPartitionedBinaryTrie extends StoredPartitionedBinary
   private static final ForkJoinPool DEFAULT_FORK_JOIN_POOL =
       new ForkJoinPool(Runtime.getRuntime().availableProcessors() * 2);
 
+  /** The pool used when none is given. */
+  public static ForkJoinPool defaultForkJoinPool() {
+    return DEFAULT_FORK_JOIN_POOL;
+  }
+
   private final Map<Bytes, PendingUpdate> pendingUpdates = new ConcurrentHashMap<>();
   private final ForkJoinPool forkJoinPool;
 
@@ -81,7 +86,14 @@ public class ParallelStoredPartitionedBinaryTrie extends StoredPartitionedBinary
 
   public ParallelStoredPartitionedBinaryTrie(
       final StoredTrieNodeFactory nodeFactory, final ForkJoinPool forkJoinPool) {
-    super(nodeFactory);
+    this(nodeFactory, forkJoinPool, BranchHashScheme.SPEC);
+  }
+
+  public ParallelStoredPartitionedBinaryTrie(
+      final StoredTrieNodeFactory nodeFactory,
+      final ForkJoinPool forkJoinPool,
+      final BranchHashScheme scheme) {
+    super(nodeFactory, scheme);
     this.forkJoinPool = forkJoinPool;
   }
 
@@ -94,7 +106,15 @@ public class ParallelStoredPartitionedBinaryTrie extends StoredPartitionedBinary
       final StoredTrieNodeFactory nodeFactory,
       final Bytes32 rootHash,
       final ForkJoinPool forkJoinPool) {
-    super(nodeFactory, rootHash);
+    this(nodeFactory, rootHash, forkJoinPool, BranchHashScheme.SPEC);
+  }
+
+  public ParallelStoredPartitionedBinaryTrie(
+      final StoredTrieNodeFactory nodeFactory,
+      final Bytes32 rootHash,
+      final ForkJoinPool forkJoinPool,
+      final BranchHashScheme scheme) {
+    super(nodeFactory, rootHash, scheme);
     this.forkJoinPool = forkJoinPool;
   }
 
@@ -145,6 +165,8 @@ public class ParallelStoredPartitionedBinaryTrie extends StoredPartitionedBinary
   public void commit(final NodeUpdater nodeUpdater) {
     processPendingUpdates();
     if (!root.isClean()) {
+      // Hash first, under this trie's scheme: the commit stores the cached hashes.
+      super.getRootHash();
       final CommitCache commitCache = new CommitCache();
       final CommitVisitor commitVisitor = new ParallelCommitVisitor(commitCache);
       forkJoinPool.invoke(ForkJoinTask.adapt(() -> root.accept(Bytes.EMPTY, commitVisitor)));
@@ -272,7 +294,7 @@ public class ParallelStoredPartitionedBinaryTrie extends StoredPartitionedBinary
     // side became empty (the remaining side is hoisted up by replaceChild).
     final TrieNode newBranch = branchWrapper.applyUpdates();
     // Hash here, so that both sides of a fork are hashed in parallel.
-    newBranch.merkleHashBytes();
+    hashAt(newBranch, depth, updates);
     return newBranch;
   }
 
@@ -289,11 +311,12 @@ public class ParallelStoredPartitionedBinaryTrie extends StoredPartitionedBinary
       final List<UpdateEntry> updates) {
     final TrieNode continuation =
         new BranchNode(
-            ByteTrieOps.sliceBits(prefix, divergenceIndex + 1, prefixLen),
-            prefixLen - divergenceIndex - 1,
-            branchNode.leftChild(),
-            branchNode.rightChild(),
-            false);
+                ByteTrieOps.sliceBits(prefix, divergenceIndex + 1, prefixLen),
+                prefixLen - divergenceIndex - 1,
+                branchNode.leftChild(),
+                branchNode.rightChild(),
+                false)
+            .carryHashOf(branchNode);
     final byte[] commonPrefix = ByteTrieOps.sliceBits(prefix, 0, divergenceIndex);
     final BranchNode split =
         ByteTrieOps.bitAt(prefix, divergenceIndex) == 0
@@ -467,8 +490,14 @@ public class ParallelStoredPartitionedBinaryTrie extends StoredPartitionedBinary
       updatedNode = updatedNode.accept(visitor, entry.trieKey(), depth);
     }
 
-    updatedNode.merkleHashBytes();
+    hashAt(updatedNode, depth, updates);
     return updatedNode;
+  }
+
+  /** Hashes {@code node}, at bit {@code depth} on the path of every key in {@code updates}. */
+  private void hashAt(final TrieNode node, final int depth, final List<UpdateEntry> updates) {
+    final TrieKey pathKey = updates.getFirst().trieKey();
+    node.merkleHashBytes(hasher, hasher.newPath(pathKey.bytes(), pathKey.length()), depth);
   }
 
   /** Materializes a {@link StoredTrieNode}; other nodes are returned unchanged. */

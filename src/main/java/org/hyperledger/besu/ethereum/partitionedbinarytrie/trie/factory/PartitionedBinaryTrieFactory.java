@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.factory;
 
+import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.BranchHashScheme;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.ParallelStoredPartitionedBinaryTrie;
 import org.hyperledger.besu.ethereum.partitionedbinarytrie.trie.StoredPartitionedBinaryTrie;
 import org.hyperledger.besu.ethereum.trie.NodeLoader;
@@ -31,33 +32,40 @@ import org.apache.tuweni.bytes.Bytes32;
 public final class PartitionedBinaryTrieFactory {
 
   private final StoredTrieNodeFactory nodeFactory;
+  private final BranchHashScheme scheme;
 
   public PartitionedBinaryTrieFactory(final NodeLoader nodeLoader) {
+    this(nodeLoader, BranchHashScheme.SPEC);
+  }
+
+  /** A factory whose tries hash branches under {@code scheme}. */
+  public PartitionedBinaryTrieFactory(final NodeLoader nodeLoader, final BranchHashScheme scheme) {
     this.nodeFactory = new StoredTrieNodeFactory(nodeLoader);
+    this.scheme = scheme;
   }
 
   public StoredPartitionedBinaryTrie create() {
-    return new StoredPartitionedBinaryTrie(nodeFactory);
+    return new StoredPartitionedBinaryTrie(nodeFactory, scheme);
   }
 
   public StoredPartitionedBinaryTrie create(final Bytes32 rootHash) {
-    return new StoredPartitionedBinaryTrie(nodeFactory, rootHash);
+    return new StoredPartitionedBinaryTrie(nodeFactory, rootHash, scheme);
   }
 
   public ParallelStoredPartitionedBinaryTrie createParallel() {
-    return new ParallelStoredPartitionedBinaryTrie(nodeFactory);
+    return createParallel(ParallelStoredPartitionedBinaryTrie.defaultForkJoinPool());
   }
 
   public ParallelStoredPartitionedBinaryTrie createParallel(final Bytes32 rootHash) {
-    return new ParallelStoredPartitionedBinaryTrie(nodeFactory, rootHash);
+    return createParallel(rootHash, ParallelStoredPartitionedBinaryTrie.defaultForkJoinPool());
   }
 
   public ParallelStoredPartitionedBinaryTrie createParallel(final ForkJoinPool forkJoinPool) {
-    return new ParallelStoredPartitionedBinaryTrie(nodeFactory, forkJoinPool);
+    return new ParallelStoredPartitionedBinaryTrie(nodeFactory, forkJoinPool, scheme);
   }
 
   public ParallelStoredPartitionedBinaryTrie createParallel(
       final Bytes32 rootHash, final ForkJoinPool forkJoinPool) {
-    return new ParallelStoredPartitionedBinaryTrie(nodeFactory, rootHash, forkJoinPool);
+    return new ParallelStoredPartitionedBinaryTrie(nodeFactory, rootHash, forkJoinPool, scheme);
   }
 }

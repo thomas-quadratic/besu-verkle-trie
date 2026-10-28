@@ -39,7 +39,7 @@ public final class EmptyTrieNode extends TrieNode {
   }
 
   @Override
-  public byte[] merkleHashBytes() {
+  public byte[] merkleHashBytes(final NodeHasher hasher, final byte[] path, final int depth) {
     return new byte[32];
   }
 
