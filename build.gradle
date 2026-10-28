@@ -24,8 +24,12 @@ plugins {
   id 'me.champeau.jmh' version '0.7.3'
 }
 
+// The SIMD BLAKE3 (tests and benchmarks only) uses the incubating Vector API.
+def vectorModule = ['--add-modules', 'jdk.incubator.vector']
+
 test {
   useJUnitPlatform()
+  jvmArgs vectorModule
 }
 
 dependencies {
@@ -130,8 +134,13 @@ tasks.withType(JavaCompile) {
   options.encoding = 'UTF-8'
 }
 
+tasks.named('compileTestJava') {
+  options.compilerArgs += vectorModule + ['-Xlint:-incubating']
+}
+
 tasks.named('compileJmhJava') {
   options.compilerArgs -= '-Werror'
+  options.compilerArgs += vectorModule + ['-Xlint:-incubating']
   options.errorprone {
     check('ThreadPriorityCheck', CheckSeverity.OFF)
   }
@@ -139,8 +148,18 @@ tasks.named('compileJmhJava') {
 
 build.dependsOn spotlessApply
 
+// End-to-end branch hash scheme benchmark: ./gradlew pbtEndToEnd --args='SPLIT_BIT 1000000'
+tasks.register('pbtEndToEnd', JavaExec) {
+  classpath = sourceSets.jmh.runtimeClasspath
+  mainClass = 'org.hyperledger.besu.ethereum.partitionedbinarytrie.benchmark.BranchHashSchemeEndToEnd'
+  jvmArgs vectorModule + ['-XX:+UseParallelGC']
+  maxHeapSize = '20g'
+}
+
 jmh {
   jmhVersion = '1.37'
+  includeTests = true
+  jvmArgsAppend = vectorModule
   fork = 3
   warmupIterations = 3
   iterations = 5
