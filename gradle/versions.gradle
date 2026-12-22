@@ -26,6 +26,7 @@ dependencyManagement {
         }
 
         dependencySet(group: 'org.hyperledger.besu.internal', version: '26.7.1') {
+            entry 'besu-crypto-algorithms'
             entry 'besu-ethereum-trie'
         }
 

@@ -48,6 +48,9 @@ dependencies {
   testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
   jmh 'org.openjdk.jmh:jmh-core:1.37'
+  // Besu's Hash.keccak256, as a baseline in KeccakNodeHashBenchmark (already a runtime dependency
+  // of besu-ethereum-trie)
+  jmh 'org.hyperledger.besu.internal:besu-crypto-algorithms'
   jmhAnnotationProcessor 'org.openjdk.jmh:jmh-generator-annprocess:1.37'
 }
 
